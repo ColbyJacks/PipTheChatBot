@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pip, The Animated Chatbot (Voice Only)</title>
+    <!-- Load Tailwind CSS --><script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom font and Dark Theme */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #1f2937; /* Dark Gray Background */
+        }
+
+        /* Custom animation for Pip's mouth when talking */
+        @keyframes talk {
+            0%, 100% { transform: scaleY(1); }
+            50% { transform: scaleY(0.4); } 
+        }
+
+        .pip-talking #mouth {
+            animation: talk 0.2s infinite alternate;
+            transform-origin: center;
+        }
+
+        /* Main app container */
+        .main-container {
+            background-color: #111827; /* Darker container */
+        }
+        
+        /* Style for the "Send" button */
+        #send-button {
+            transition: background-color 0.15s ease, transform 0.15s ease;
+        }
+        #send-button:hover:not(:disabled) {
+            transform: scale(1.02);
+        }
+
+        /* Input field styling for dark mode */
+        #user-input {
+            background-color: #1f2937;
+            color: white;
+            border-color: #4b5563;
+        }
+    </style>
+</head>
+<!-- Center content vertically and horizontally -->
+<body class="flex flex-col items-center justify-center min-h-screen p-4">
+
+    <!-- Main Chat Container (Occupies most of the screen, focuses on Pip and input) --><div class="main-container w-full max-w-md rounded-3xl shadow-2xl overflow-hidden p-6 flex flex-col items-center justify-between h-[95vh] sm:h-[80vh]">
+
+        <!-- Animated Face Area (Flex-grow ensures it takes up available space) --><div class="text-center flex-grow flex items-center justify-center w-full">
+
+            <!-- Pip's Animated Face (SVG - Floating Byte 90 Style - Bigger) --><div id="pip-face" class="flex justify-center items-center w-full">
+                <svg viewBox="0 0 100 100" class="w-48 h-48 sm:w-64 sm:h-64" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <!-- Head (Blocky Square) - REMOVED to make face floating -->
+                    
+                    <!-- Left Eye (Sharp Rect - White) --><g id="left-eye" transform="translate(34, 39)">
+                        <rect x="-4" y="-4" width="8" height="8" fill="white"></rect>
+                    </g>
+                    
+                    <!-- Right Eye (Sharp Rect - White) --><g id="right-eye" transform="translate(66, 39)">
+                        <rect x="-4" y="-4" width="8" height="8" fill="white"></rect>
+                    </g>
+
+                    <!-- Mouth (Sharp Rect - White - Animated) --><rect id="mouth" x="35" y="60" width="30" height="8" fill="white"/>
+                </svg>
+            </div>
+        </div>
+
+        <!-- Input Area --><div class="w-full flex pt-4 border-t border-gray-700">
+            <input type="text" id="user-input" placeholder="Talk to Pip..."
+                   class="flex-grow p-3 border rounded-l-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition duration-150"
+                   autocomplete="off">
+            <button id="send-button" onclick="sendMessage()" disabled
+                    class="px-5 py-3 bg-blue-600 text-white font-semibold rounded-r-xl disabled:bg-blue-800 disabled:text-gray-400">
+                Send
+            </button>
+        </div>
+    </div>
+
+    <!-- JavaScript Logic --><script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js"; 
+
+        // Global variables for Firebase (MUST be defined)
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        
+        // Model Constants
+        const TTS_MODEL_NAME = "gemini-2.5-flash-preview-tts";
+        const TTS_VOICE = "Puck"; 
+        const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/${TTS_MODEL_NAME}:generateContent?key=`; // Key will be added by runtime
+
+        // Chat state
+        let isTyping = false; // Controls input/button state AND prevents blinking
+        let authReady = false;
+        
+        const userInput = document.getElementById('user-input');
+        const sendButton = document.getElementById('send-button');
+        const pipFace = document.getElementById('pip-face');
+        const leftEyeRect = document.getElementById('left-eye').querySelector('rect');
+        const rightEyeRect = document.getElementById('right-eye').querySelector('rect');
+
+        // --- Firebase/Auth Setup ---
+        setLogLevel('Debug'); 
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+
+        async function initializeAppAndAuth() {
+            try {
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+                authReady = true;
+                userInput.disabled = false;
+                console.log("Firebase Auth initialized successfully.");
+            } catch (error) {
+                console.error("Firebase Auth failed:", error);
+                authReady = true;
+                userInput.disabled = false;
+            }
+        }
+
+        initializeAppAndAuth();
+
+        // --- TTS Utility Functions (PCM to WAV conversion) ---
+        // Note: These functions are necessary to convert the raw PCM audio data 
+        // from the API into a playable WAV format in the browser.
+
+        function base64ToArrayBuffer(base64) {
+            const binaryString = atob(base64);
+            const len = binaryString.length;
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) {
+                bytes[i] = binaryString.charCodeAt(i);
+            }
+            return bytes.buffer;
+        }
+
+        function writeString(view, offset, string) {
+            for (let i = 0; i < string.length; i++) {
+                view.setUint8(offset + i, string.charCodeAt(i));
+            }
+        }
+
+        function pcmToWav(pcm16, sampleRate) {
+            const numChannels = 1;
+            const bytesPerSample = 2; 
+            const blockAlign = numChannels * bytesPerSample;
+            const byteRate = sampleRate * blockAlign;
+            const dataSize = pcm16.length * bytesPerSample;
+            const buffer = new ArrayBuffer(44 + dataSize); 
+            const view = new DataView(buffer);
+            let offset = 0;
+
+            // RIFF chunk
+            writeString(view, offset, 'RIFF'); offset += 4;
+            view.setUint32(offset, 36 + dataSize, true); offset += 4;
+            writeString(view, offset, 'WAVE'); offset += 4;
+
+            // FMT sub-chunk
+            writeString(view, offset, 'fmt '); offset += 4;
+            view.setUint32(offset, 16, true); offset += 4; 
+            view.setUint16(offset, 1, true); offset += 2; 
+            view.setUint16(offset, numChannels, true); offset += 2;
+            view.setUint32(offset, sampleRate, true); offset += 4;
+            view.setUint32(offset, byteRate, true); offset += 4;
+            view.setUint16(offset, blockAlign, true); offset += 2;
+            view.setUint16(offset, 16, true); offset += 2; 
+
+            // Data sub-chunk
+            writeString(view, offset, 'data'); offset += 4;
+            view.setUint32(offset, dataSize, true); offset += 4;
+
+            // Write PCM data
+            const pcm8 = new Uint8Array(buffer, offset);
+            pcm8.set(new Uint8Array(pcm16.buffer));
+
+            return new Blob([view], { type: 'audio/wav' });
+        }
+
+
+        // --- UI Helper Functions ---
+
+        function setTyping(state) {
+            // Manages control states (input/button) and blinking prevention
+            isTyping = state;
+            sendButton.disabled = state;
+            userInput.disabled = state;
+            // IMPORTANT: We no longer toggle the talking animation here.
+        }
+        
+        // Basic Blinking Animation
+        function startBlinking() {
+            function blink() {
+                if (isTyping || pipFace.classList.contains('pip-talking')) return; // Don't blink while busy
+                
+                // Blink eyes
+                leftEyeRect.style.height = '0px'; 
+                rightEyeRect.style.height = '0px';
+                setTimeout(() => {
+                    leftEyeRect.style.height = '8px';
+                    rightEyeRect.style.height = '8px';
+                }, 100);
+            }
+            setInterval(blink, 5000 + Math.random() * 5000); // Blink every 5-10 seconds
+        }
+
+        startBlinking();
+
+        // --- API & Core Logic ---
+
+        async function generateResponse(userText) {
+            // Note: setTyping(true) was called in sendMessage()
+            
+            const textPrompt = `You are Pip, a friendly, cute, blocky, and slightly clumsy AI assistant. Your responses should be short, cheerful, and use informal language. Always include at least one emoji. The user said: "${userText}"`;
+
+            const payload = {
+                contents: [{ parts: [{ text: textPrompt }] }],
+                generationConfig: {
+                    responseModalities: ["AUDIO"],
+                    speechConfig: {
+                        voiceConfig: {
+                            prebuiltVoiceConfig: { voiceName: TTS_VOICE }
+                        }
+                    }
+                }
+            };
+            
+            let attempts = 0;
+            const maxAttempts = 5;
+
+            while (attempts < maxAttempts) {
+                try {
+                    const response = await fetch(API_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (!response.ok) {
+                        throw new Error(`HTTP error! status: ${response.status}`);
+                    }
+
+                    const result = await response.json();
+                    
+                    const candidate = result.candidates?.[0];
+                    const part = candidate?.content?.parts?.[0];
+                    const audioData = part?.inlineData?.data;
+                    const mimeType = part?.inlineData?.mimeType;
+                    
+                    if (audioData && mimeType && mimeType.startsWith("audio/")) {
+                        // 1. Convert PCM to WAV Blob
+                        const sampleRateMatch = mimeType.match(/rate=(\d+)/);
+                        const sampleRate = sampleRateMatch ? parseInt(sampleRateMatch[1], 10) : 16000; 
+                        const pcmData = base64ToArrayBuffer(audioData);
+                        const pcm16 = new Int16Array(pcmData);
+                        const wavBlob = pcmToWav(pcm16, sampleRate);
+                        const audioUrl = URL.createObjectURL(wavBlob);
+                        
+                        const audio = new Audio(audioUrl);
+                        
+                        // 2. Start talking animation on playback start
+                        audio.onplay = () => {
+                            pipFace.classList.add('pip-talking');
+                        };
+                        
+                        // 3. Stop talking animation and free up resources on playback end
+                        audio.onended = () => {
+                            pipFace.classList.remove('pip-talking');
+                            URL.revokeObjectURL(audioUrl); // Clean up the Blob URL
+                            setTyping(false); // Enable controls for the next message
+                        };
+                        
+                        // 4. Play audio immediately
+                        audio.play().catch(e => {
+                            console.error("Audio playback error:", e);
+                            setTyping(false); // Enable controls if play fails
+                        });
+
+                        return;
+
+                    } else {
+                         // Fallback to error state
+                         console.error("API returned no valid audio data.");
+                         // Fallback text available for logging/debugging
+                         const responseText = candidate?.content?.parts?.find(p => p.text)?.text || "Unknown API error.";
+                         console.log("API Response Text:", responseText);
+                         alert("Oops! Pip couldn't generate a voice response. 🥺");
+                         setTyping(false); 
+                         return;
+                    }
+
+                } catch (error) {
+                    attempts++;
+                    console.error(`Attempt ${attempts} failed:`, error);
+                    if (attempts < maxAttempts) {
+                        const delay = Math.pow(2, attempts) * 1000 + Math.random() * 1000;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                    } else {
+                        alert("Oh dear! Pip's circuits are fried. Couldn't connect to the voice generator. 😵‍💫");
+                        setTyping(false); 
+                    }
+                }
+            }
+        }
+
+        window.sendMessage = async function() {
+            if (isTyping || !authReady) return;
+
+            const userText = userInput.value.trim();
+            if (userText === '') return;
+
+            // Set typing to true immediately to disable controls while waiting for API
+            setTyping(true); 
+            userInput.value = '';
+
+            // This function handles the response and re-enables controls on audio end
+            await generateResponse(userText);
+        }
+
+        // Enable button when there is text and handle Enter key
+        userInput.addEventListener('input', () => {
+            sendButton.disabled = userInput.value.trim() === '' || isTyping;
+        });
+        
+        userInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                if (!sendButton.disabled) {
+                    window.sendMessage();
+                }
+            }
+        });
+
+        // Initial state check after Firebase initialization (wait for authReady)
+        const checkInit = setInterval(() => {
+            if (authReady) {
+                userInput.disabled = false;
+                clearInterval(checkInit);
+            }
+        }, 100);
+
+    </script>
+</body>
+</html>
